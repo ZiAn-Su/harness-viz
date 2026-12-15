@@ -23,7 +23,7 @@
 | 调用模型 `llm` | SDK原协议请求/响应捕获 | 本次请求到响应终态；保留原文与部分错误/取消内容 |
 | 执行工具 `tool` | 原生 tool part + callID + state.time | pending 不计执行，running/终态更新同一工具调用 |
 | 管理子任务 `sub` | 原生 task 工具 part/callID、明确父子会话关系 | 本次管理调用及子会话内已观测活动；管理返回不等于后台任务结束 |
-| 汇总反馈 `exec` | 原生工具终态 part | 工具反馈及错误已返回；不是独立数据库写入函数计时 |
+| 记录结果 `exec` | 原生工具终态 part | 工具反馈及错误已返回；不是独立数据库写入函数计时 |
 | 环境与权限 `sandbox` | permission.asked/replied + requestID/sessionID | 一次询问/答复合成一条；不推断后续工具是否执行 |
 | 执行压缩 `subflow2` | session.compacted | 原生完成报告；开始/完整耗时未知，不猜触发入口 |
 | 本次处理退出 `done` | 原生消息处理接口返回 `viz.prompt.returned` | 返回内容、错误与返回边界；不猜内部退出谓词 |
@@ -42,7 +42,7 @@
 | 调用模型 `c-llm` | inference_started/completed/failed/cancelled | 真实请求/终态、原文与用量；取消保持取消 |
 | 执行工具 `c-tool` | exec JSONL 工具 item 身份 | 原始命令/MCP/文件/搜索活动；无原生时间时只标接收时间，不编耗时 |
 | 管理子任务 `c-sub` | collab_tool_call + 明确线程关系 | 本次管理调用与原生返回的子任务状态，不推断所有子任务结束 |
-| 汇总反馈 `c-feedback` | 已完成工具 item | 实际输出、退出码与错误；不补数据库写回时长 |
+| 记录结果 `c-feedback` | 已完成工具 item | 实际输出、退出码与错误；不补数据库写回时长 |
 | 整理上下文 `c-context` | compaction_request_id 对应原生请求/返回；可捕获模型请求 | 可记录远程整理请求及原生起止；无 phase 时不分配到 pre/mid/post。另显示用户要求及已有进度的精简摘要；响应链仅完整且明确关联时用于补全，不把摘要算作内部读取执行 |
 | 本轮返回 `c-done` | turn.completed/failed | 完成/失败报告与用量；退出判断/维护时长未知 |
 | 环境与权限 `c-sandbox` | 启动配置不是工具审批事件 | 配置留原始日志；没有明确询问/答复不能补权限执行记录 |

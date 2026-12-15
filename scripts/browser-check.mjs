@@ -228,13 +228,23 @@ async function verifyFlowDocs(harness) {
   await evaluate('document.querySelector("[data-tab=doc]").click()')
   for (const node of nodes) {
     await evaluate(`selectNode(${JSON.stringify(node)})`)
+    if (await evaluate(`HarnessFlows.graphs['${harness}'].nodes.find(n=>n.id==='${node}').shape === 'decision'`)) {
+      const expected = await evaluate(`HarnessFlows.graphs['${harness}'].edges.filter(e=>e.from==='${node}').map(e=>({to:e.to,label:e.label})).sort((a,b)=>a.to.localeCompare(b.to))`)
+      const shown = await evaluate('[...document.querySelectorAll("#nodePanel .decision-branch")].map(row=>({to:row.dataset.branchTo,label:row.dataset.branchLabel})).sort((a,b)=>a.to.localeCompare(b.to))')
+      assert.deepEqual(shown, expected, `${node}: every displayed branch must match a real outgoing edge`)
+      assert(await evaluate('(() => { const doc=document.querySelector("#nodePanel .doc").cloneNode(true); doc.querySelectorAll("details").forEach(d=>d.remove()); return !/finish|tool-calls|unknown|subtask|compaction|parentID|tasks[.]pop|should_block|continue_loop_on_deny|ctx[.]/.test(doc.textContent) && [...document.querySelectorAll("#nodePanel .decision-branch p")].every(p=>p.textContent.length > 20) })()'), `${node}: useful branch conditions must be directly readable without code vocabulary`)
+      if (["decide", "subflow1", "delegate", "outcome", "c-stop"].includes(node)) {
+        await evaluate('document.querySelector("#nodePanel").scrollTop=0')
+        await screenshot(harness + "-branches-" + node)
+      }
+    }
     assert(await evaluate(`document.querySelector("#nodePanel h3")?.textContent === "这一步做什么" && document.querySelector("#nodePanel .lesson-example") && [...document.querySelectorAll("#nodePanel a")].length > 0 && [...document.querySelectorAll("#nodePanel a")].every(link => link.href.includes(SOURCE_PINS[${JSON.stringify(harness)}].commit))`), `${node}: learner explanation and fixed source links must be accessible`)
     assert(await evaluate(`(() => { const doc = document.querySelector("#nodePanel .doc").cloneNode(true); doc.querySelectorAll("details").forEach(d => d.remove()); return !/build_prompt|needs_follow_up|stopWhen|base instructions|\\bbadge\\b|\\bHTTP\\b|\\bWS\\b|\\bturn\\b|\\bassistant\\b/.test(doc.textContent) && !document.querySelector("#nodePanel details").open })()`), `${node}: implementation terms must stay in collapsed details`)
   }
   await evaluate(`selectNode(${JSON.stringify(harness === "codex" ? "c-context" : "loop")})`)
   await screenshot(harness + "-lesson")
   await evaluate(`document.querySelector("[data-tab=records]").click(); selectNode(${JSON.stringify(harness === "codex" ? "c-llm" : "llm")})`)
-  checks.push(`${harness}: all ${nodes.length} visible nodes open their explanation and pinned source links`)
+  checks.push(`${harness}: all ${nodes.length} nodes show explanations; decision guides match every outgoing branch with plain-language conditions and pinned sources`)
 }
 async function verifyExecutionDetails(node, name) {
   const count = await evaluate(`(store['${node}']??[]).filter(rec=>rec.recordType==='execution').length`)

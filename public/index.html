@@ -300,6 +300,12 @@
   .api-json-controls { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:8px 0; }
   .evidence { color: var(--cyan); font-size: 10px; }
   .doc a { color: var(--accent); overflow-wrap: anywhere; }
+  .decision-branches { margin: 16px 0; }
+  .decision-branch { border-left: 3px solid var(--cyan); background: var(--panel2); border-radius: 0 8px 8px 0; padding: 10px 12px; margin: 10px 0; }
+  .decision-branch h4 { margin: 0 0 6px; font-size: 13px; color: var(--text); }
+  .decision-branch h4 span { color: var(--cyan); }
+  .decision-branch p { margin: 0; }
+  .decision-note { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; line-height: 1.8; }
   details.raw { margin: 6px 0; font-size: 11px; }
   details.raw summary { cursor: pointer; color: var(--cyan); white-space: normal; }
   details.raw pre, #eventlog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; background: var(--bg); padding: 8px; }
@@ -2355,7 +2361,11 @@ const SOURCE_PINS = {
 }
 function sourceDoc(h, lesson, anchors, technical = "") {
   const pin = SOURCE_PINS[h]
-  return `<h3>这一步做什么</h3><p>${escapeHtml(lesson.what)}</p><h3>举个例子</h3><p class="lesson-example">${escapeHtml(lesson.example)}</p><h3>接下来</h3><p>${escapeHtml(lesson.next)}</p><details class="raw"><summary>源码与运行细节 · ${pin.tag}</summary>${technical ? `<p>${escapeHtml(technical)}</p>` : ""}<p><code title="${pin.commit}">${pin.commit.slice(0, 10)}</code></p>` + anchors.map(([file, symbol, lines]) => {
+  const branches = lesson.branches ? `<section class="decision-branches"><h3>满足什么条件，走哪个分支</h3>${lesson.branches.map(branch=>{
+    const target = HarnessFlows.graphs[h].nodes.find(node=>node.id === branch.to)
+    return `<div class="decision-branch" data-branch-to="${escapeHtml(branch.to)}" data-branch-label="${escapeHtml(branch.label)}"><h4><span>${escapeHtml(branch.label)}</span> → ${escapeHtml(target.title)}</h4><p>${escapeHtml(branch.when)}</p></div>`
+  }).join("")}${lesson.note ? `<p class="decision-note">${escapeHtml(lesson.note)}</p>` : ""}</section>` : ""
+  return `<h3>这一步做什么</h3><p>${escapeHtml(lesson.what)}</p>${branches}<h3>举个例子</h3><p class="lesson-example">${escapeHtml(lesson.example)}</p><h3>接下来</h3><p>${escapeHtml(lesson.next)}</p><details class="raw"><summary>源码与运行细节 · ${pin.tag}</summary>${technical ? `<p>${escapeHtml(technical)}</p>` : ""}<p><code title="${pin.commit}">${pin.commit.slice(0, 10)}</code></p>` + anchors.map(([file, symbol, lines]) => {
     const range = String(lines).split("-")
     const url = `https://github.com/${pin.repo}/blob/${pin.commit}/${pin.root}${file}#L${range[0]}${range[1] ? "-L" + range[1] : ""}`
     return `<p><a href="${url}" target="_blank" rel="noopener noreferrer">${escapeHtml(file)}:${lines} · ${escapeHtml(symbol)}</a></p>`
@@ -2376,43 +2386,180 @@ const LESSONS = {
   compact: { what: "历史过长时，把旧内容整理成较短表示，或者调整可用上下文。目标是让有限的输入容量留给当前仍重要的信息。", example: "多轮命令输出占用了大量空间，系统保留目标、关键结论和当前进度，减少旧细节。", next: "使用整理后的历史重新准备上下文。这是工作记忆维护的一部分。" },
   end: { what: "本次处理结束，界面保留回答、文件变化和运行记录。结束可能是正常完成，也可能是失败或中断。", example: "代码已修改并报告测试结果；或者执行被拒绝，任务提前停止。", next: "用户检查产出和验证结果，决定是否继续提出新要求。" },
 }
+const DECISIONS = {
+  opencode: {
+    decide: {
+      what: "重新读取历史后，检查当前这条用户输入是否已经有可以结束本次处理的响应。这里只核对响应状态与归属，不评价答案是否正确。",
+      branches: [
+        { label: "已完成", to: "done", when: "最新助手响应对应最新用户输入；该响应已明确结束，不是要求转入工具处理，也不是结束情况仍未确定；该响应中也没有需要回传给模型继续处理的框架工具调用记录。这些条件必须同时满足。" },
+        { label: "未完成", to: "subflow1", when: "还没有助手响应，或最新响应不对应当前输入，或输出尚未明确结束，或模型要求工具处理，或响应中仍有需要跟进的框架工具调用记录。任意一项成立，就继续检查待办。" },
+      ],
+      note: "“已完成”表示本次处理可退出，不保证任务成功或回答完整；输出达到长度上限也可能形成明确结束。工具执行完仍可能需要回传反馈。模型服务端已执行的动作、已清理的中断残留不算这里需要跟进的调用。普通回答先从下方“继续”回到这里确认退出。",
+      example: "模型给出了普通文字回答，框架回到循环头；确认它对应最新用户输入且没有工具反馈需要继续处理，便从“已完成”退出。",
+      next: "能结束就返回本次处理结果；否则取出一项预先保存的待办。",
+    },
+    subflow1: {
+      what: "从会话中尚待处理的明确标记里取出一项，按它记录的类别分流。这里不分析普通聊天内容，也不制定任务计划。",
+      branches: [
+        { label: "子任务", to: "pre-sub", when: "取出的是已保存的指定子任务，其中已经写明执行代理和任务内容，例如被配置为直接委派的原生命令。框架按既定要求执行，不先让父模型再决定一次。" },
+        { label: "压缩", to: "subflow2", when: "取出的是先前保存的历史压缩待办。现在执行摘要或历史整理，而不是再次安排一个标记。" },
+        { label: "无待办", to: "subflow3", when: "没有取到上述两类待办。普通文本输入本身不会生成指定子任务，因此通常继续检查容量，再交给父模型处理。" },
+      ],
+      note: "这里只有三个直接出口。“执行指定任务”处理预先保存的指定子任务；下方“管理子任务”处理模型后来提出的委派调用，来自另一处“子任务工具？”判断，不是这里的第四个出口。",
+      example: "原生 /review 预置了直接委派，会产生指定子任务；默认主代理下的 /init 及普通文本通常进入父模型处理。网页普通输入框中的斜杠文本不会自动调用原生命令接口。压缩待办由“安排压缩”等路径保存。",
+      next: "执行指定任务后直接回循环头；执行压缩后检查能否继续；没有待办才检查容量。",
+    },
+    "compact-result": {
+      what: "检查这次压缩是否允许会话继续。生成摘要的过程本身也可能出错或因输入仍然过大而停止。",
+      branches: [
+        { label: "是", to: "loop", when: "压缩过程没有要求停止，摘要消息也没有报告错误。重新读取整理后的历史，再检查当前输入和后续工作。" },
+        { label: "否", to: "done", when: "摘要消息出现错误，或压缩过程被要求停止；包括整理所用的输入仍超过模型容量、无法继续压缩的情况。保留错误或中断结果并退出。" },
+      ],
+      example: "摘要已保存且没有错误，就重新读取历史；若摘要模型仍因输入过大而无法处理，则停止本次处理。",
+      next: "允许继续就回到读取历史；停止就返回，不额外进入普通模型调用。",
+    },
+    subflow3: {
+      what: "没有待办时，根据最近已结束的助手消息及其用量，检查是否达到自动整理历史的容量阈值。",
+      branches: [
+        { label: "是", to: "schedule", when: "自动压缩已开启，模型声明了上下文上限，并且最近已结束的消息不是摘要消息、其用量已达到扣除预留容量后的可用阈值。先保存压缩待办。" },
+        { label: "否", to: "llm", when: "上述条件有任何一项不满足，例如用量未达阈值、自动压缩已关闭、模型没有声明上限，或尚无可用于检查的普通结束消息。继续准备模型输入。" },
+      ],
+      note: "达到阈值表示需要为后续处理腾出空间，不等于服务端已经拒绝请求。本次检查通过也不保证后续请求绝不会发生上下文超限。",
+      example: "多轮工具输出使当前用量达到预留后的阈值，即使还没碰到硬上限，也会先安排压缩。",
+      next: "命中就安排压缩并回循环头；未命中就调用父模型。",
+    },
+    decide2: {
+      what: "逐项识别模型输出：其中是否有需要 OpenCode 接手执行的工具请求。“客户端”指智能体框架，不是浏览器。",
+      branches: [
+        { label: "是", to: "delegate", when: "当前输出项包含需要框架执行的工具请求，并提供了对应工具和调用内容。继续区分子任务委派与普通工具。" },
+        { label: "否", to: "exec", when: "当前输出项不需要框架执行工具，例如普通回答，或模型服务端已经完成的动作。保留这些输出，不重复执行。" },
+      ],
+      note: "这是对输出项的识别，不是再询问模型是否想使用工具。同一响应可以同时有文字和多个工具请求，识别与执行可以发生在响应流期间。",
+      example: "文字“建议运行测试”只会被记录；模型发出明确的命令执行请求时，才进入工具派发。",
+      next: "需要派发的调用进入工具分类；其他输出进入记录结果。",
+    },
+    delegate: {
+      what: "对已经识别出的工具请求，按实际工具实现区分子任务委派和普通工具。",
+      branches: [
+        { label: "子任务", to: "sub", when: "父模型发出的是子任务委派工具调用，请求在子会话中运行指定代理。进入“管理子任务”。" },
+        { label: "普通工具", to: "tool", when: "父模型发出的是其他可执行工具调用，例如读取文件、运行命令、搜索内容或调用外部服务。进入对应工具实现。" },
+      ],
+      note: "这里的子任务由父模型提出；上方“执行指定任务”由提交入口预先安排。两种入口共用子任务执行能力，但不会先后串行经过这两个节点。分类不表示权限已获准。",
+      example: "父模型选择委派代码检查时走子任务；选择直接读取代码文件时走普通工具。",
+      next: "各调用进入自己的实现和权限检查，返回内容再被记录。",
+    },
+    outcome: {
+      what: "本次模型与工具处理告一段落后，决定立即退出、先安排压缩，还是回到循环头重新检查。按下面的条件依次选择。",
+      branches: [
+        { label: "结束", to: "done", when: "已经收到要求的结构化结果，即按约定字段提交的数据；或模型已结束输出，却被内容过滤拦截、没有交付要求的字段格式；或本轮无需压缩，但响应发生无法继续的运行错误、或用户拒绝操作且设置要求停止。满足其中一种就结束。" },
+        { label: "需压缩", to: "schedule", when: "没有命中上面的“结束”条件，并出现以下任一情况：本轮用量达到自动整理阈值；模型报告上下文超限，且允许尝试压缩恢复。先创建压缩待办，下一轮再执行压缩。" },
+        { label: "继续", to: "loop", when: "既没有立即结束的条件，也没有压缩要求。回到循环头，读取最新状态后再决定是否调用模型。工具反馈需要后续处理时走这里；普通文字回答也先走这里，再由上方“请求已完成？”确认退出。" },
+      ],
+      note: "模型结束一次输出，不等于这里必须选“结束”。这里的“继续”是重新检查循环，不是保证再调用一次模型。单个工具报错若未阻断会话，也可以继续交给模型处理。",
+      example: "普通回答已生成且没有错误或压缩要求：走“继续”，回到上方确认退出。要求的结构化结果已获得：在这里直接走“结束”。",
+      next: "结束直接返回；需压缩先保存待办；继续重新读取历史。",
+    },
+  },
+  codex: {
+    "c-budget": {
+      what: "已经确认还需要继续处理时，检查是否应切换上下文或整理历史，为下一次模型请求腾出空间。",
+      branches: [
+        { label: "是", to: "c-compact", when: "本轮仍需继续，并且已经收到新上下文窗口的请求，或当前用量达到框架的自动切换阈值。执行相应维护。" },
+        { label: "否", to: "c-context", when: "本轮仍需继续，但既没有窗口切换请求，用量也未达到阈值。直接用现有历史重新准备输入。" },
+      ],
+      note: "这个判断只在“还需处理？”选择“是”之后执行。某些配置下维护是重置上下文窗口，不一定生成摘要。",
+      example: "工具结果还要处理且历史达到阈值时，先维护上下文；容量充足时直接准备下一次输入。",
+      next: "维护成功后还要检查启动扩展是否允许继续；无需维护则重新组织上下文。",
+    },
+    "c-compact-next": {
+      what: "上下文维护成功后，运行尚待执行的启动扩展，检查它们是否要求本轮停止。",
+      branches: [
+        { label: "是", to: "c-done", when: "待执行的启动扩展明确要求停止。当前处理提前返回，不再进入下一次模型请求。" },
+        { label: "否 · 重新准备", to: "c-context", when: "没有启动扩展要求停止，包括没有待执行扩展的情况。重新准备上下文并继续处理。" },
+      ],
+      example: "上下文整理成功，但启动扩展要求结束当前处理，便直接返回；扩展允许继续则重新准备输入。",
+      next: "停止则本轮返回；通过则回到整理上下文。",
+    },
+    "c-decide2": {
+      what: "逐项识别模型输出中有没有需要 Codex 接手处理的工具请求；普通文字与服务端动作分别保留。",
+      branches: [
+        { label: "是", to: "c-delegate", when: "当前输出项被识别为需要框架处理的工具调用。继续交给相应工具处理器，并区分子任务管理与其他工具。" },
+        { label: "否", to: "c-feedback", when: "当前输出不是需要派发的工具调用，例如回答、推理摘要或无需客户端执行的动作。记录这些结果；无法建立可执行调用、只能直接返回说明的请求也不执行工具。" },
+      ],
+      note: "识别和派发可以发生在响应流期间，不必等待整次模型输出结束。识别出请求也不保证最终执行成功，后续工具查找、权限或执行仍可能失败。",
+      example: "模型输出回答文字时记录文字；发出命令或子代理管理请求时，交给对应处理器。",
+      next: "需要处理的工具请求进入工具分类；其他输出进入记录结果。",
+    },
+    "c-delegate": {
+      what: "根据当前实际注册的工具处理器，将调用归入子智能体管理或其他工具。",
+      branches: [
+        { label: "子任务", to: "c-sub", when: "调用属于本次配置中已启用的子智能体管理工具，例如创建子代理、发送消息、追加任务、等待结果或中断代理。具体可用动作以本次配置为准。" },
+        { label: "普通工具", to: "c-tool", when: "调用属于其他工具处理器，例如文件操作、命令执行、搜索或外部服务，而不是子智能体管理。" },
+      ],
+      note: "这是对不同处理器职责的归类，不表示一个统一的额外判断函数。未知或不可用的工具会报告错误，不能仅凭名称相似就认定已进入某个执行分支。",
+      example: "等待子代理结果走子任务管理；执行本地测试命令走普通工具。等待调用返回不一定表示子代理已经完工。",
+      next: "各工具按自己的权限、执行与返回规则工作，结果随后被记录。",
+    },
+    "c-decide": {
+      what: "模型采样及本次工具处理结束后，检查是否还有需要跟进的工作或新输入。",
+      branches: [
+        { label: "是", to: "c-budget", when: "模型处理结果要求继续跟进，或当前任务队列中还有待接收的新输入。满足任意一项，就准备继续，并先检查上下文容量。" },
+        { label: "否", to: "c-stop", when: "模型处理结果没有要求继续跟进，并且当前任务队列也没有待处理的新输入。两项同时满足才进入收尾检查。" },
+      ],
+      note: "需要跟进不只来自工具调用：模型明确表示本次输出还不是本轮结束、处理被新输入打断等情况，也可能要求继续。",
+      example: "命令结果需要模型解释，或用户有新输入等待处理，继续下一轮；两者都没有时才检查收尾扩展。",
+      next: "还要处理则先检查容量；暂时没有工作则进入收尾结果判断。",
+    },
+    "c-stop": {
+      what: "当前没有普通后续工作时，执行收尾扩展，按它们的实际结果选择追加工作、提前返回或正常收尾。",
+      branches: [
+        { label: "追加工作", to: "c-context", when: "收尾扩展要求继续，并且提供了能交给模型处理的有效补充内容。把内容加入历史后重新处理；这个分支先于停止要求检查。" },
+        { label: "提前返回", to: "c-done", when: "没有进入追加工作分支，且收尾扩展明确要求停止，或兼容的旧式收尾扩展要求直接返回。跳过正常收尾维护。" },
+        { label: "正常收尾", to: "c-finalize", when: "没有有效的追加工作，也没有停止或直接返回要求。进入正常收尾维护；没有配置收尾扩展时也走这里。" },
+      ],
+      note: "扩展只说“继续”却没有提供有效补充内容时，不会凭空再调用模型；框架忽略这项继续要求，再检查是否停止，否则正常收尾。",
+      example: "扩展提供“补跑测试”的具体要求时追加工作；明确要求结束时提前返回；没有额外要求则正常收尾。",
+      next: "追加工作重新准备上下文；提前返回直接结束本轮；正常收尾再按需维护历史。",
+    },
+  },
+}
 const DOCS = {
 opencode: {
   ui: ocDoc(LESSONS.start, [["server/routes/instance/httpapi/handlers/session.ts", "prompt REST handler", "295-308"]]),
   server: ocDoc({ what: "为任务建立会话，确定工作目录、模型、工具和权限。保存用户要求后，进入智能体处理循环。", example: "以当前项目为工作目录，启用读取、编辑和命令工具，按配置决定哪些操作需要确认。", next: "读取已有历史，准备第一次模型工作。" }, [["session/prompt.ts", "prompt", "1052-1071"], ["session/run-state.ts", "ensureRunning", "88-94"]]),
   loop: ocDoc({ what: "每轮处理开始时，读取当前会话的有效消息，定位最新用户要求、助手进度和待处理的子任务／压缩标记。发生过压缩时使用摘要和保留消息；没有压缩时读取正常会话消息。", example: "先读取用户问题；工具执行后重新读到文件结果；最终回答保存后，再读取状态并检查要求是否已经得到回应。", next: "先检查请求是否已完成；未完成时处理指定子任务或压缩，再决定是否调用模型。" }, [["session/prompt.ts", "history and task collection", "1088-1098"], ["session/prompt.ts", "late context assembly", "1226-1286"]], "filterCompactedEffect 后确定 latestUser/latestAssistant/latestFinished 和 tasks。tasks 是 compaction/subtask 标记，不是 todowrite 计划。原版没有直接提供内部读取函数日志，因此不生成该节点执行记录；实际发给模型的历史在模型调用详情查看。工作记忆不等于跨任务长期记忆。"),
-  decide: ocDoc({ what: "每轮读取历史后，检查最新请求是否已有可结束的回答。还要结合回答归属与本地工具记录，不能只看一条“完成”文字。", example: "上一条回答已经结束，但它不对应最新用户要求，仍需继续处理。", next: "已完成就退出；未完成先取出待办。此检查与调用模型后的处理结果是两处不同判断。" }, [["session/prompt.ts", "entry exit predicate", "1100-1129"]], "finish 存在且非 tool-calls/unknown，没有符合条件的本地工具 part，且 parentID 对应 latestUser 才 break。工具过滤排除 providerExecuted 及孤立中断。"),
-  subflow1: ocDoc({ what: "从当前有效消息提取的待处理标记中取出一项，区分指定子任务、压缩任务或没有待办。它不是 todowrite 计划清单，也不是对所有任务重新排序。", example: "先前安排的摘要标记已成为待办，这一轮取出它并执行；指定子任务也有独立入口。", next: "指定任务执行后直接回循环头；压缩任务执行并检查返回结果；没有待办才检查容量。" }, [["session/prompt.ts", "tasks.pop and three paths", "1142-1168"], ["session/message-v2.ts", "latest and eligible task markers", "586-601"]], "latest 仅收集最后已完成助手消息之后的 compaction/subtask 标记，随后 tasks.pop() 取一项。不据此宣称全部子任务优先于压缩。SubtaskPart 的观测只证明标记存在，不证明此处已取出或执行。"),
-  "pre-sub": ocDoc({ what: "执行已明确指定的子任务，并把管理调用的结果或错误写回父会话。这条入口无需让父模型先提出工具调用。", example: "已指定的检查任务返回结果，父会话写入对应记录。", next: "直接回到循环头重新读取历史，跳过本轮父模型调用及其后续处理判断。" }, [["session/prompt.ts", "handleSubtask", "255-449"], ["session/prompt.ts", "subtask then continue", "1144-1147"]], "handleSubtask 生成 finish=tool-calls 的助手记录，调用 TaskTool 并写回完成/错误。bypassAgentCheck=true 绕过该处代理检查；不等于绕过所有权限。仅有 command 时加合成 user 续接。仅凭 task 工具快照无法证明这条入口。"),
-  subflow2: ocDoc({ what: "执行已取出的压缩任务：选取较旧的对话内容，调用 compaction 专用代理生成摘要，同时按规则保留较新的消息。不是简单清空历史，也不是只安排一个标记。", example: "把多轮检查过程整理为摘要，保留目标、关键结论及最近消息，让后续模型继续工作；自动压缩还可能重放用户要求或添加继续提示。", next: "执行完成后检查压缩处理返回的结果，决定继续会话还是停止。" }, [["session/prompt.ts", "process existing compaction task", "1149-1159"], ["session/compaction.ts", "summary generation", "319-458"], ["session/compaction.ts", "replay and auto-continue", "468-548"], ["session/compaction.ts", "completion", "552-556"]], "摘要模型可由 compaction 代理配置选择，否则使用相应用户模型；原始任务采样与摘要采样不是同一个请求。创建标记在「安排压缩」；session.compacted 是完成报告，不能反推主动、溢出或手动入口。"),
-  "compact-result": ocDoc({ what: "检查压缩处理返回的结果。成功整理后可继续；摘要失败或处理再次要求压缩等情况可能要求停止。", example: "摘要完成并写回历史后，下一轮重新读取；摘要出错则停止会话处理。", next: "可继续直接回到历史读取；停止则退出循环，最终状态仍需结合错误与中断记录。" }, [["session/prompt.ts", "compaction stop or continue", "1149-1159"], ["session/compaction.ts", "summary error / compact stop", "450-458"], ["session/compaction.ts", "final stop or continue", "552-556"]], "compaction.process 返回 stop 时 break，否则 continue。完成报告本身不能证明此判断走了哪条分支。"),
-  subflow3: ocDoc({ what: "没有待办时，根据最近已完成消息的用量检查是否达到主动压缩阈值。阈值会为后续输出等容量留出余量，不等于已经超出模型硬上限。", example: "对话还没有被服务端拒绝，但多轮工具输出已接近可用容量，系统先安排历史整理。", next: "检查命中就创建压缩标记并回到循环头；未命中继续装配输入、调用模型。关闭自动压缩或模型未声明上下文上限时，此主动检查不会要求压缩。" }, [["session/prompt.ts", "proactive overflow schedules work", "1161-1168"], ["session/overflow.ts", "usable capacity and auto-compaction threshold", "8-33"]], "需要 latestFinished 存在且 summary !== true，并由 isOverflow 判定；compaction.auto=false 或 limit.context=0 时返回 false。这里只画主动检查；流处理在 step-finish 后也可能因用量置 needsCompaction，或在上下文溢出错误后要求整理，再经「本轮处理结果」安排。"),
+  decide: ocDoc(DECISIONS.opencode.decide, [["session/prompt.ts", "entry exit predicate", "1100-1129"]], "finish 存在且非 tool-calls/unknown，没有符合条件的本地工具 part，且 parentID 对应 latestUser 才 break。工具过滤排除 providerExecuted 及孤立中断。此谓词不独立检查回答正确性或 error 是否为空。"),
+  subflow1: ocDoc(DECISIONS.opencode.subflow1, [["session/prompt.ts", "tasks.pop and three paths", "1142-1168"], ["session/message-v2.ts", "latest and eligible task markers", "586-601"], ["session/prompt.ts", "native command creates subtask", "1439-1473"], ["command/index.ts", "native init and review defaults", "70-100"]], "latest 收集晚于最近带 finish 的助手消息的 compaction/subtask 标记，tasks.pop() 取一项后按类型分流，不是先处理全部子任务。原生命令满足 cmd.subtask=true，或选中的 agent.mode=subagent 且 cmd.subtask!==false 时生成 SubtaskPart。默认 review 显式启用，init 未显式启用；用户配置可覆盖。观察到标记不证明已经取出或执行。"),
+  "pre-sub": ocDoc({ what: "执行提交入口已经安排好的子任务：执行代理和任务内容都已指定，框架直接进入子任务工具，把结果或错误写回父会话。", example: "原生评审命令被配置为直接委派时，框架先让指定代理检查代码；子会话仍会调用模型，返回后父会话再决定如何继续。", next: "直接回到循环头重新读取历史，跳过这一圈的父模型调用及其后续处理判断。它不会再串行经过下方“管理子任务”节点。" }, [["session/prompt.ts", "handleSubtask", "255-449"], ["session/prompt.ts", "subtask then continue", "1144-1147"]], "handleSubtask 生成 finish=tool-calls 的助手记录，调用 TaskTool 并写回完成/错误。bypassAgentCheck=true 绕过该处代理检查；不等于绕过所有权限。仅有 command 时加合成 user 续接。仅凭 task 工具快照无法证明这条入口。"),
+  subflow2: ocDoc({ what: "执行已取出的压缩任务：选取较旧的对话内容，调用专用摘要代理生成摘要，同时按规则保留较新的消息。不是简单清空历史，也不是只安排一个标记。", example: "把多轮检查过程整理为摘要，保留目标、关键结论及最近消息，让后续模型继续工作；自动压缩还可能重放用户要求或添加继续提示。", next: "执行完成后检查压缩处理返回的结果，决定继续会话还是停止。" }, [["session/prompt.ts", "process existing compaction task", "1149-1159"], ["session/compaction.ts", "summary generation", "319-458"], ["session/compaction.ts", "replay and auto-continue", "468-548"], ["session/compaction.ts", "completion", "552-556"]], "摘要模型可由 compaction 代理配置选择，否则使用相应用户模型；原始任务采样与摘要采样不是同一个请求。创建标记在「安排压缩」；session.compacted 是完成报告，不能反推主动、溢出或手动入口。"),
+  "compact-result": ocDoc(DECISIONS.opencode["compact-result"], [["session/prompt.ts", "compaction stop or continue", "1149-1159"], ["session/compaction.ts", "summary error / compact stop", "450-458"], ["session/compaction.ts", "final stop or continue", "552-556"]], "compaction.process 返回 stop 时 break，否则 continue。完成报告本身不能证明此判断走了哪条分支。"),
+  subflow3: ocDoc(DECISIONS.opencode.subflow3, [["session/prompt.ts", "proactive overflow schedules work", "1161-1168"], ["session/overflow.ts", "usable capacity and auto-compaction threshold", "8-33"]], "需要 latestFinished 存在且 summary !== true，并由 isOverflow 判定；compaction.auto=false 或 limit.context=0 时返回 false。这里只画主动检查；流处理在 step-finish 后也可能因用量置 needsCompaction，或在上下文溢出错误后要求整理，再经「本轮处理结果」安排。"),
   schedule: ocDoc({ what: "保存一个压缩任务标记，让后续循环取出并处理。这一步只安排工作，不调用摘要模型。", example: "容量检查命中后，保存“需要整理历史”的标记，再回到历史读取。", next: "直接下一轮；取出该压缩待办时才进入执行压缩及其返回判断。" }, [["session/compaction.ts", "create marker", "559-582"], ["session/prompt.ts", "proactive create and continue", "1161-1168"], ["session/prompt.ts", "processor compact schedules work", "1319-1335"]], "create 写 user/compaction part。观测标记不确定它来自主动检查、溢出、手动请求或其他入口；原始日志保留该标记，不据此增加节点执行记录。"),
   llm: ocDoc({ ...LESSONS.model, next: "在响应流内逐项识别工具动作，并按需交给工具处理器；文字与工具提案可以同时出现，不必等整次响应结束才执行工具。流处理结束后再判断本轮结果。" }, [["session/prompt.ts", "model input", "1226-1286"], ["session/llm.ts", "streamText", "276-324"], ["session/processor.ts", "retry and outcomes", "641-695"]], "在这里前置装配工具与环境/指令，processor 处理流和重试。后续派发、工具、反馈节点展开的是本次处理的职责，不是调用模型函数完全返回后的独立串行步骤；多个调用可以并行。图中红线仅表示最终终止异常，捕获错误不等于走红线。标题/摘要/子会话请求也可能被捕获，请求数不是内部循环次数。"),
-  decide2: ocDoc({ ...LESSONS.toolChoice, next: "响应流中每个需要客户端执行的工具项都进入相应处理器；没有本地派发的输出也会被保存。它不是整次响应只选择一次的互斥判断。" }, [["session/tools.ts", "execute bridge", "99-132"], ["session/processor.ts", "tool-call handling", "315-410"]]),
+  decide2: ocDoc(DECISIONS.opencode.decide2, [["session/tools.ts", "execute bridge", "99-132"], ["session/processor.ts", "tool-call handling", "315-410"]]),
   tool: ocDoc(LESSONS.tool, [["session/tools.ts", "execute bridge", "99-132"], ["session/processor.ts", "tool states", "216-410"]]),
-  delegate: ocDoc({ ...LESSONS.delegation, example: "模型调用 task 把检查工作交给子代理，或者调用 glob/read/bash 等普通工具；同一响应也能包含多种工具调用。", next: "每个调用按工具名进入对应实现。OpenCode 的 task 不是 Codex 的一组独立创建、发送、等待工具；权限检查仍在具体实现中。" }, [["tool/task.ts", "task execution", "119-224"], ["session/tools.ts", "tool implementation dispatch", "99-132"]]),
+  delegate: ocDoc(DECISIONS.opencode.delegate, [["tool/task.ts", "task execution", "119-224"], ["session/tools.ts", "tool implementation dispatch", "99-132"]]),
   exec: ocDoc(LESSONS.feedback, [["session/processor.ts", "complete / fail tool", "160-204"], ["session/message-v2.ts", "feedback to model", "294-364"]], "历史在输出/执行期间逐步持久化，图中此节点集中表示反馈职责；file.edited 不能单独关联某个 callID。"),
-  sub: ocDoc({ what: "这里收起 OpenCode task 工具的内部步骤：新建或按 task_id 续用子会话，在其中调用子代理。子代理有自己的上下文及模型、工具循环，前台调用通常等待结果返回。", example: "让 explore 子代理检查目录，父会话等待检查结果；启用后台能力并选择后台运行、或运行中转为后台时，可以先收到 running 状态而非最终结果。", next: "把 task 返回的结果、错误或后台状态写回父会话。后台完成后可再注入结果；不能把每次返回都叫作子任务完工。" }, [["tool/task.ts", "child session / child prompt", "136-224"], ["tool/task.ts", "background result injection", "227-264"], ["tool/task.ts", "background and foreground result", "284-358"]], "显式子任务与模型 task 工具共享 TaskTool；图中只有进入方式不同。task_id 可以续用已有会话；前台等待可因转后台而提前返回，后台能力还受参数/配置约束。子会话关联依靠 parentID 或 task metadata，不把 Codex 的 send/wait 等独立管理接口套用在这里。"),
+  sub: ocDoc({ what: "处理父模型提出的子任务委派：新建或按已有子会话标识续用子会话，在其中调用子代理。子代理有自己的上下文及模型、工具循环，前台调用通常等待结果返回。", example: "让探索代理检查目录，父会话等待检查结果；启用后台能力并选择后台运行、或运行中转为后台时，可以先收到“仍在运行”的状态而非最终结果。", next: "把管理调用返回的结果、错误或后台状态写回父会话。它与上方“执行指定任务”共用子任务工具，但这里的委派是父模型提出的。" }, [["tool/task.ts", "child session / child prompt", "136-224"], ["tool/task.ts", "background result injection", "227-264"], ["tool/task.ts", "background and foreground result", "284-358"]], "显式子任务与模型 task 工具共享 TaskTool；图中只有进入方式不同。task_id 可以续用已有会话；前台等待可因转后台而提前返回，后台能力还受参数/配置约束。子会话关联依靠 parentID 或 task metadata，不把 Codex 的 send/wait 等独立管理接口套用在这里。"),
   sandbox: ocDoc({ what: "权限既会过滤可用工具，也在具体工具需要时检查。自动允许、拒绝和询问用户是不同结果，没有所有工具统一经过的审批门。工具按本地或外部服务边界执行。", example: "读取或编辑工具在相应动作前检查权限；需要确认时页面弹出询问并保存答复。", next: "工具按自身规则执行或返回拒绝信息。拒绝后继续还是停止，还取决于循环配置。" }, [["session/tools.ts", "tool-specific ask / dispatch", "81-132"], ["permission/index.ts", "ask and reply", "67-166"], ["tool/edit.ts", "ask before action", "102-111"], ["session/processor.ts", "continue_loop_on_deny", "190-204"]], "区域不是控制步骤。Asked/Replied 为直接事件，按询问计数；API 接受本地答复不证明工具恢复。独立 opencode serve 不等于完整 OS 沙箱，外部 MCP 边界由服务自身提供。continue_loop_on_deny 决定拒绝是否阻断处理。"),
-  outcome: ocDoc({ what: "模型和工具处理返回后，区分继续、安排压缩或结束。它与下一轮入口的“请求已完成”检查不同。", example: "工具结果需要模型解释时继续；处理器发现输入过长时安排压缩；终止结果则结束。", next: "继续回到历史读取；需压缩先创建标记再回循环头；结束退出会话处理。" }, [["session/processor.ts", "compact / stop / continue", "693-695"], ["session/prompt.ts", "structured output and processor outcomes", "1288-1335"]], "包括结构化输出成功/缺失的 break、processor stop、compact create 及普通 continue。continue 不代表下一轮一定调用模型，入口退出谓词会再检查。未观测内部返回值时不填造分支记录。"),
+  outcome: ocDoc(DECISIONS.opencode.outcome, [["session/processor.ts", "compact / stop / continue", "693-695"], ["session/prompt.ts", "structured output and processor outcomes", "1288-1335"], ["session/processor.ts", "compaction request and terminal errors", "613-638"], ["session/processor.ts", "post-step capacity check", "491-496"]], "先检查 structured 已取得，以及 finished&&!error 下 content-filter/json_schema 缺失的直接 break，再检查 processor result。processor 先按 needsCompaction 返回 compact，否则 blocked/message.error 返回 stop，其余 continue。普通 finish=stop 本身不是此处 break 条件。未观测内部返回值时不填造分支记录。"),
    done: ocDoc({ ...LESSONS.end, what: "本次会话处理退出，返回结果或保留错误、中断信息。运行器随后发布空闲状态；函数返回与转为空闲是两个相邻阶段。" }, [["session/prompt.ts", "termination and prune", "1288-1339"], ["session/run-state.ts", "onIdle", "52-68"], ["session/status.ts", "idle events", "39-47"]], "普通文本路径通常由 processor continue 回到循环头，再以 latestUser/assistant/tool 条件退出。idle 表示不再忙，不单独证明成功；界面保留失败/中断状态。"),
 },
 codex: {
   "c-ui": cxDoc(LESSONS.start, [["exec/src/lib.rs", "run_main", "259"]]),
   "c-server": cxDoc({ what: "加载任务配置，选择模型和工具，准备项目目录与执行策略。开始新的处理周期前，也会按需检查已有历史。", example: "在项目目录中启用文件与命令工具，并为本地命令配置受限运行环境。", next: "进入主要智能体循环，准备第一次模型输入。" }, [["core/src/tasks/regular.rs", "startup", "48-114"], turnAnchor("pre-sampling setup", "179-221")], "turn.started 属于启动记录，现并入运行准备；预采样整理发生在主 loop 前。"),
   "c-context": cxDoc(LESSONS.context, [turnAnchor("history and request input", "515-534"), turnAnchor("build_prompt", "1583-1599")], "没有阶段字段的 compaction trace 归到上下文管理，不据此判定 pre/mid/post 路径。WS 增量载荷与响应链重建分别保存。"),
-  "c-budget": cxDoc({ what: "需要继续处理时，检查当前历史是否接近容量限制，或是否需要切换上下文窗口。", example: "工具执行了许多轮，历史不断增长；继续下一次模型调用前先判断是否需要整理。", next: "需要就整理历史；否则直接用当前历史准备下一次输入。" }, [turnAnchor("rollover conditions", "601-650")]),
+  "c-budget": cxDoc(DECISIONS.codex["c-budget"], [turnAnchor("rollover conditions", "601-650")]),
   "c-compact": cxDoc({ ...LESSONS.compact, next: "成功后检查待运行的启动扩展；压缩失败或中断则返回上层，由生命周期处理保留实际结果。" }, [turnAnchor("mid-turn compaction and errors", "601-650"), turnAnchor("compaction implementation selection", "1471-1534")], "needs_follow_up 且窗口请求/阈值命中才进入。TokenBudget 可重置窗口而不生成摘要。TurnAborted 返回 Err；其他压缩错误报告后返回 Ok(None)。未知 phase 的记录只归上下文。"),
-  "c-compact-next": cxDoc({ what: "继续阶段的历史整理成功后，运行尚待处理的启动扩展，并检查它是否阻断继续处理。", example: "新上下文已经准备好，但启动检查要求停止，本轮直接返回。", next: "阻断就返回上层；否则重新准备上下文，继续主循环。没有配置扩展也会走继续路径。" }, [turnAnchor("pending session-start hooks after compaction", "640-650")], "run_pending_session_start_hooks 返回 true 则 Ok(None)，否则调整 can_drain_pending_input 并 continue。固定版本 trace 不提供 HookStarted/Completed，不能从压缩完成事件猜该分支。"),
+  "c-compact-next": cxDoc(DECISIONS.codex["c-compact-next"], [turnAnchor("pending session-start hooks after compaction", "640-650"), ["core/src/hook_runtime.rs", "pending startup hook stop outcome", "128-180"]], "run_pending_session_start_hooks 返回 true 则 Ok(None)，否则调整 can_drain_pending_input 并 continue。固定版本 trace 不提供 HookStarted/Completed，不能从压缩完成事件猜该分支。"),
   "c-llm": cxDoc(LESSONS.model, [turnAnchor("build_prompt", "1583-1599"), turnAnchor("sampling retries", "1642-1689"), turnAnchor("terminal errors and Guardian recovery", "759-837")], "模型框收起传输、重试和特殊恢复。Guardian 的 ContextWindowExceeded 恢复仅限非 TokenBudget、存在 ExhaustedReviewBudget 且本模型 step 未做过恢复压缩时一次重试，不是所有容量错误自动恢复。红线仅最终终止异常，API 捕获错误不反推它。"),
-  "c-decide2": cxDoc(LESSONS.toolChoice, [["core/src/stream_events_utils.rs", "tool call recognition", "315-425"]]),
-  "c-delegate": cxDoc(LESSONS.delegation, [["core/src/tools/registry.rs", "handler resolution and hooks", "535-626"], ["core/src/tools/spec_plan.rs", "V1 / V2 collaboration registration", "1298-1420"]], "菱形是处理器类别的职责归并，不是所有调用先经过统一 if。可用能力取决于配置与版本；hooks/策略检查在实际派发及工具实现内。Other 或缺失开始记录的原生工具事件在这里中性归档，不宣称分类判断已执行或任一分支命中。"),
+  "c-decide2": cxDoc(DECISIONS.codex["c-decide2"], [["core/src/stream_events_utils.rs", "tool call recognition", "315-425"]]),
+  "c-delegate": cxDoc(DECISIONS.codex["c-delegate"], [["core/src/tools/registry.rs", "handler resolution and hooks", "535-626"], ["core/src/tools/spec_plan.rs", "V1 / V2 collaboration registration", "1298-1420"]], "菱形是处理器类别的职责归并，不是所有调用先经过统一 if。可用能力取决于配置与版本；hooks/策略检查在实际派发及工具实现内。Other 或缺失开始记录的原生工具事件在这里中性归档，不宣称分类判断已执行或任一分支命中。"),
   "c-sub": cxDoc(LESSONS.child, [["core/src/tools/spec_plan.rs", "V1 / V2 tools", "1298-1420"], ["core/src/tools/handlers/multi_agents/spawn.rs", "spawn returns agent handle", "53-207"], ["core/src/tools/handlers/multi_agents/wait.rs", "wait and timeout", "95-239"], ["exec/src/exec_events.rs", "collab item schema", "220-258"], ["rollout-trace/src/raw_event.rs", "explicit child-parent result", "208-218"]], "V1 有 spawn/send_input/resume/wait/close；V2 可有 spawn/send_message/followup_task/wait/interrupt/list，没有 close，功能可禁用。仅成功 spawn 的明确 receiver 或原生 parent/child 结果建立父子；wait/send/close 的 sender/receiver 只证明交互。Other kind 不猜处理器类别。管理返回不等于子任务完成。"),
   "c-tool": cxDoc(LESSONS.tool, [["core/src/stream_events_utils.rs", "tool future dispatch", "315-358"], turnAnchor("queue and execute tools", "2766-2780"), ["exec/src/exec_events.rs", "tool item reports", "107-293"], ["rollout-trace/src/raw_event.rs", "code cell lifecycle", "163-182"]]),
   "c-feedback": cxDoc(LESSONS.feedback, [turnAnchor("record tool results", "2466-2493"), turnAnchor("drain before return", "3140-3171"), ["core/src/stream_events_utils.rs", "record completed response items", "346-395"]]),
-  "c-decide": cxDoc({ what: "判断模型是否还需要处理新结果，或是否有新输入等待处理。没有工具调用，也可能需要下一次模型工作。", example: "测试返回了失败信息，模型还要据此修复；或者用户在运行期间补充了要求。", next: "还需处理就检查历史容量，再回到上下文准备；否则进行收尾判断。" }, [turnAnchor("needs_follow_up", "536-566"), turnAnchor("end_turn", "2973-2979")]),
-  "c-stop": cxDoc({ what: "没有后续处理时，检查配置的收尾扩展。结果分为追加工作、提前返回和正常收尾，不是简单的允许或拒绝。", example: "扩展提供“补跑测试”的有效输入时继续；要求停止时绕过正常收尾维护。", next: "有追加输入回到上下文准备；提前停止返回上层；正常路径才进入收尾维护。" }, [turnAnchor("stop outcomes", "653-713")], "should_block 必须带有效 continuation 才 continue；没有片段只 warn 后继续正常收尾。should_stop break；legacy hook 可能 return。完成事件不能证明 hook 已执行。"),
+  "c-decide": cxDoc(DECISIONS.codex["c-decide"], [turnAnchor("needs_follow_up", "536-566"), turnAnchor("end_turn", "2973-2979")]),
+  "c-stop": cxDoc(DECISIONS.codex["c-stop"], [turnAnchor("stop outcomes", "653-713")], "should_block 必须带有效 continuation 才 continue；没有片段只 warn 后继续正常收尾。should_stop break；legacy hook 可能 return。完成事件不能证明 hook 已执行。"),
   "c-finalize": cxDoc({ what: "只在正常收尾路径检查是否需要维护历史。满足配置、容量、没有新输入及未取消等条件，才执行收尾压缩。", example: "任务已无待处理输入且达到维护阈值，系统整理历史；阈值未命中则直接返回。", next: "返回上层；维护被中断保留中断错误，其他维护错误保留回答并记录警告，也可能发布用量限制错误。" }, [turnAnchor("post-turn maintenance", "716-755")], "PostTurn：阈值启用、非 TokenBudget、达到阈值、无 pending input、未取消才压缩。Interrupted/TurnAborted 返回 Err；UsageLimitExceeded 发布错误生命周期，其余维护错误 warn，随后 break。单出口收起维护内部路径，因为都返回上层，不代表返回结果相同。"),
   "c-sandbox": cxDoc({ what: "执行环境和权限规定工具在哪里运行、能访问什么。检查由派发及具体工具实现完成，不是统一审批门。配置与某次批准是不同事实。", example: "本地命令使用项目可写沙箱；页面展示实际启动策略，但不能据此认定每条命令已获批准。", next: "工具按自身约束执行、拒绝或返回错误；外部服务和子智能体依各自配置运行。" }, [["exec/src/lib.rs", "sandbox and approval setup", "571-578"], ["core/src/tools/sandboxing.rs", "execution requirements", "151-216"], ["core/src/tools/registry.rs", "dispatch hooks", "790-831"], ["rollout-trace/src/protocol_event.rs", "approval and hook events omitted", "483-506"]], "本项目 workspace-write / never 的实际参数作为 boundary 记录；never 不等于禁用沙箱。固定版本 wrapped_protocol_event_type 不采集 ExecApprovalRequest、ApplyPatchApprovalRequest、HookStarted/Completed，页面不声称逐次审批或 hook 观测。"),
   "c-done": cxDoc({ what: "本轮处理函数把结果返回上层。它可能正常收尾、失败或中断；上层仍可能处理新输入，因此不等于整个任务或进程已经结束。", example: "本轮返回后发现还有新要求，上层再次进入处理；没有后续工作才发布任务完成状态。", next: "上层维护生命周期。页面分别保存实际任务完成、失败、中断与进程退出报告。" }, [["core/src/tasks/regular.rs", "outer run_turn loop", "104-124"], ["core/src/tasks/mod.rs", "task terminal event", "812-887"], ["exec/src/event_processor_with_jsonl_output.rs", "turn status mapping", "513-564"]], "底部表示 run_turn 返回；终态事件作为相关记录，不是该函数 return 的直接 trace。turn 完成与 exec close 独立，后续 code=0 不覆盖失败/中断。启动/输入检查等提前返回收在对应处理框；继续压缩后的启动检查已单独画出。图不是整个 CLI 的所有任务模式。"),

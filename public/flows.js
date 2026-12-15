@@ -30,7 +30,7 @@ globalThis.HarnessFlows = (() => {
       { ...node(id("delegate"), "子任务工具?", "按处理器类别归并", "decision", 430, toolY, 170), evidence: "grouped" },
       node(id("sub"), "管理子任务", "能力取决于版本与配置", "subprocess", 400, childY, 230, id("sandbox")),
       node(id("tool"), "执行工具", "读写文件 · 命令 · 外部服务", "process", 400, regularY, 230, id("sandbox")),
-      { ...node(id(feedback), "汇总反馈", "信息在输出 / 执行时记录", "process", 70, feedbackY), evidence: "grouped" },
+      { ...node(id(feedback), "记录结果", "信息在输出 / 执行时记录", "process", 70, feedbackY), evidence: "grouped" },
       node(id("decide"), codex ? "还需处理?" : "请求已完成?", "", "decision", codex ? 100 : 430, codex ? followY : 200, 170),
       node(id("done"), codex ? "本轮返回" : "本次处理退出", codex ? "上层仍可续行或完成" : "保留结果 · 运行器转空闲", "terminal", 250, 994, 200, null),
       { ...node(id("sandbox"), "环境与权限", "检查发生在各自处理器内", "environment", 366, childY - 34, 300), height: 218 },
